@@ -29,3 +29,12 @@ result
 
 .env
 .envrc
+
+# OpenTofu / Terraform local state and configuration
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+**/backend.hcl
+*.auto.tfvars
+*.auto.tfvars.json
