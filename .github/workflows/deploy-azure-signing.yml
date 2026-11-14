@@ -1,0 +1,134 @@
+name: Deploy Azure signing infrastructure
+
+on:
+  pull_request:
+    paths:
+      - infrastructure/**
+      - .github/workflows/deploy-azure-signing.yml
+  push:
+    branches:
+      - main
+    paths:
+      - infrastructure/**
+      - .github/workflows/deploy-azure-signing.yml
+  workflow_dispatch:
+
+concurrency:
+  group: azure-signing-infrastructure
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TOFU_VERSION: 1.10.7
+  TFLINT_VERSION: v0.59.1
+
+jobs:
+  check:
+    name: Check Azure signing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+
+      - uses: terraform-linters/setup-tflint@v5
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: Check formatting
+        run: tofu fmt -check -recursive infrastructure
+
+      - name: Initialize providers
+        run: tofu -chdir=infrastructure/azure-signing init -backend=false -lockfile=readonly
+
+      - name: Validate
+        run: tofu -chdir=infrastructure/azure-signing validate
+
+      - name: Lint
+        run: tflint --chdir=infrastructure/azure-signing --init && tflint --chdir=infrastructure/azure-signing
+
+  deploy:
+    name: Apply Azure signing infrastructure
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    needs: check
+    runs-on: ubuntu-latest
+    environment: azure-infrastructure
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ARM_USE_OIDC: true
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_identity_validation_id: ${{ vars.AZURE_SIGNING_IDENTITY_VALIDATION_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check deployment configuration
+        env:
+          APP_ID: ${{ vars.TERRAFORM_GITHUB_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.TERRAFORM_GITHUB_APP_PRIVATE_KEY }}
+          STATE_RESOURCE_GROUP: ${{ vars.TF_STATE_RESOURCE_GROUP }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.TF_STATE_STORAGE_ACCOUNT }}
+          STATE_CONTAINER: ${{ vars.TF_STATE_CONTAINER }}
+        run: |
+          test -n "$ARM_CLIENT_ID"
+          test -n "$ARM_TENANT_ID"
+          test -n "$ARM_SUBSCRIPTION_ID"
+          test -n "$APP_ID"
+          test -n "$APP_PRIVATE_KEY"
+          test -n "$STATE_RESOURCE_GROUP"
+          test -n "$STATE_STORAGE_ACCOUNT"
+          test -n "$STATE_CONTAINER"
+
+      - name: Log in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.TERRAFORM_GITHUB_APP_ID }}
+          private-key: ${{ secrets.TERRAFORM_GITHUB_APP_PRIVATE_KEY }}
+          owner: circuitbreakerlabs
+          repositories: cli
+
+      - uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+
+      - name: Initialize remote state
+        run: |
+          tofu -chdir=infrastructure/azure-signing init \
+            -backend-config="resource_group_name=${{ vars.TF_STATE_RESOURCE_GROUP }}" \
+            -backend-config="storage_account_name=${{ vars.TF_STATE_STORAGE_ACCOUNT }}" \
+            -backend-config="container_name=${{ vars.TF_STATE_CONTAINER }}" \
+            -backend-config="key=azure-signing.tfstate" \
+            -backend-config="use_azuread_auth=true" \
+            -backend-config="use_oidc=true" \
+            -backend-config="client_id=${{ vars.AZURE_CLIENT_ID }}" \
+            -backend-config="tenant_id=${{ vars.AZURE_TENANT_ID }}" \
+            -backend-config="subscription_id=${{ vars.AZURE_SUBSCRIPTION_ID }}" \
+            -lockfile=readonly
+
+      - name: Plan
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          tofu -chdir=infrastructure/azure-signing plan \
+            -lock-timeout=5m \
+            -out="${RUNNER_TEMP}/azure-signing.tfplan"
+
+      - name: Apply
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: tofu -chdir=infrastructure/azure-signing apply -auto-approve "${RUNNER_TEMP}/azure-signing.tfplan"
