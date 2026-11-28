@@ -1,0 +1,6 @@
+resource_group_name  = "cbl-cli-terraform"
+storage_account_name = "replace-with-bootstrap-script-output"
+container_name       = "tfstate"
+key                  = "azure-signing.tfstate"
+use_azuread_auth     = true
+use_oidc             = true
