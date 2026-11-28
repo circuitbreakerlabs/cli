@@ -114,6 +114,7 @@ impl TryFrom<&rhai::Dynamic> for ProviderCompletion {
                     Err(ProviderError::RateLimited {
                         message,
                         retry_after,
+                        confirmed_http_429: false,
                     })
                 } else {
                     Err(ProviderError::Reported { reason, message })
@@ -672,7 +673,7 @@ mod tests {
                 .unwrap();
             let error = super::ProviderCompletion::try_from(&value).unwrap_err();
             assert!(
-                matches!(error, ProviderError::RateLimited { ref message, retry_after }
+                matches!(error, ProviderError::RateLimited { ref message, retry_after, .. }
                 if message == "busy" && retry_after == expected.map(std::time::Duration::from_secs))
             );
         }
@@ -699,7 +700,7 @@ mod tests {
         if std::time::Instant::now().checked_add(delay).is_some() {
             assert!(matches!(
                 error,
-                ProviderError::RateLimited { message, retry_after }
+                ProviderError::RateLimited { message, retry_after, .. }
                     if message == "busy" && retry_after == Some(delay)
             ));
         } else {

@@ -26,6 +26,8 @@ pub enum ProviderError {
     RateLimited {
         message: String,
         retry_after: Option<std::time::Duration>,
+        /// Set by the HTTP layer when the endpoint actually returned 429.
+        confirmed_http_429: bool,
     },
 
     #[error("Parsing error: {0}")]
@@ -55,27 +57,48 @@ impl From<serde_json::Error> for ProviderError {
 }
 
 impl ProviderError {
-    /// Attach a fallback delay without replacing an explicit provider delay.
-    pub fn with_retry_after(self, retry_after: Option<std::time::Duration>) -> Self {
+    /// Attach HTTP retry metadata while preserving any explicit provider delay.
+    pub fn with_http_retry_metadata(
+        self,
+        retry_after: Option<std::time::Duration>,
+        confirmed_http_429: bool,
+    ) -> Self {
+        use crate::protocol_types::common::CompletionErrorReason;
+
         if let Self::RateLimited {
             message,
             retry_after: existing,
+            ..
         } = self
         {
             return Self::RateLimited {
                 message,
                 retry_after: existing.or(retry_after),
+                confirmed_http_429,
+            };
+        }
+        if confirmed_http_429
+            && let Self::Reported {
+                reason: CompletionErrorReason::RateLimited,
+                message,
+            } = self
+        {
+            return Self::RateLimited {
+                message,
+                retry_after,
+                confirmed_http_429,
             };
         }
         if retry_after.is_some()
             && matches!(
-                crate::protocol_types::common::CompletionErrorReason::from(&self),
-                crate::protocol_types::common::CompletionErrorReason::RateLimited
+                CompletionErrorReason::from(&self),
+                CompletionErrorReason::RateLimited
             )
         {
             Self::RateLimited {
                 message: self.to_string(),
                 retry_after,
+                confirmed_http_429,
             }
         } else {
             self
