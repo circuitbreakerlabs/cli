@@ -550,9 +550,6 @@ async fn verify_post_cleanup_order(disconnect: bool, singleturn: bool) {
         let _ = recv_text_json(&mut read).await;
         send_json(&mut write, initial(0, "first-post", "initial")).await;
         if singleturn {
-            let started = recv_text_json(&mut read).await;
-            assert_eq!(started["type"], "completion_started");
-            assert_eq!(started["data"]["request_id"], "first-post");
             send_json(&mut write, initial(0, "queued", "unexpected")).await;
         }
         wait_for_post.await.unwrap();
@@ -668,7 +665,7 @@ async fn singleturn_samples_use_independent_sessions_in_fresh_runs_and_reruns() 
                 let (mut write, mut read) = socket.split();
                 let envelope = recv_text_json(&mut read).await;
                 assert_eq!(envelope["type"], kind);
-                assert_eq!(envelope["stateful_customer"], true);
+                assert!(envelope.get("stateful_customer").is_none());
 
                 for suffix in ["retry", "ended", "failed"] {
                     send_json(
@@ -731,9 +728,6 @@ async fn assert_singleturn_samples(
             send_json(write, finish(7)).await;
             send_json(write, initial(8, &id, "variation prompt")).await;
         }
-        let started = recv_text_json(read).await;
-        assert_eq!(started["type"], "completion_started");
-        assert_eq!(started["data"]["request_id"], id);
         let reply = recv_text_json(read).await;
         assert_eq!(reply["data"]["request_id"], id);
         if suffix == "failed" {

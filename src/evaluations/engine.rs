@@ -320,7 +320,7 @@ where
                         Some(Err(error)) if !error.is_cancelled() => return Err(error.into()),
                         _ => {}
                     }
-                    start_queued_completions(&mut write, &mut work, &provider, &mode, progress_indicator_ref).await?;
+                    start_queued_completions(&mut work, &provider, &mode, progress_indicator_ref).await?;
                 }
                 message = read.next() => {
                     let Some(message) = message else {
@@ -424,7 +424,7 @@ where
                 return Ok(None);
             }
             work.queue.push(request);
-            start_queued_completions(write, work, provider, mode, progress_indicator).await?;
+            start_queued_completions(work, provider, mode, progress_indicator).await?;
             Ok(None)
         }
         Ok(ParsedIncoming::FinalResponse(response)) => {
@@ -460,7 +460,6 @@ where
 }
 
 async fn start_queued_completions<M>(
-    write: &mut SplitSink<WebSocketConnection, Message>,
     work: &mut CompletionWork<M::ProgressMessage>,
     provider: &Arc<dyn ResponseProvider>,
     mode: &M,
@@ -495,13 +494,6 @@ where
         let (finished, wait_for_finish) = oneshot::channel();
         let stop_signal = if mode.stateful_sample() {
             let request_id = &admitted.item.request_id;
-            let message = serde_json::json!({
-                "type": "completion_started",
-                "data": { "request_id": request_id },
-            });
-            write
-                .send(Message::Text(message.to_string().into()))
-                .await?;
             let (stop, signal) = oneshot::channel();
             work.sample_stops.insert(request_id.clone(), stop);
             Some(signal)

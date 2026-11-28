@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 #[derive(Clone, Copy)]
 struct SingleTurnMode {
-    stateful_customer: bool,
+    stateful_sample: bool,
 }
 
 impl EvaluationMode for SingleTurnMode {
@@ -28,14 +28,10 @@ impl EvaluationMode for SingleTurnMode {
     fn serialize_request(&self, request: &Self::Request) -> Result<String, serde_json::Error> {
         match request {
             SingleTurnEvaluationRequest::Standard(request) => {
-                let mut envelope = SingleTurnRequestEnvelope::from(request.clone());
-                envelope.stateful_customer = self.stateful_customer;
-                serde_json::to_string(&envelope)
+                serde_json::to_string(&SingleTurnRequestEnvelope::from(request.clone()))
             }
             SingleTurnEvaluationRequest::Rerun(request) => {
-                let mut envelope = SingleTurnRerunRequestEnvelope::from(request.clone());
-                envelope.stateful_customer = self.stateful_customer;
-                serde_json::to_string(&envelope)
+                serde_json::to_string(&SingleTurnRerunRequestEnvelope::from(request.clone()))
             }
         }
     }
@@ -134,7 +130,7 @@ impl EvaluationMode for SingleTurnMode {
     }
 
     fn stateful_sample(&self) -> bool {
-        self.stateful_customer
+        self.stateful_sample
     }
 
     fn expected_response_name(&self) -> &'static str {
@@ -150,7 +146,7 @@ pub async fn run_evaluation(
     progress_indicator: Option<mpsc::Sender<SingleTurnProgressIndicatorMessage>>,
 ) -> Result<SingleTurnResponse, EvaluationError> {
     let mode = SingleTurnMode {
-        stateful_customer: provider.uses_conversation_context(),
+        stateful_sample: provider.uses_conversation_context(),
     };
     engine::run_evaluation(
         websocket_connection,
@@ -189,7 +185,7 @@ mod tests {
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
     const STATELESS_MODE: SingleTurnMode = SingleTurnMode {
-        stateful_customer: false,
+        stateful_sample: false,
     };
 
     #[test]

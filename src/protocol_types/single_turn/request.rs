@@ -191,8 +191,6 @@ pub struct SingleTurnRequestEnvelope {
     /// Message type
     #[serde(rename = "type")]
     pub message_type: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub stateful_customer: bool,
     /// Request payload
     pub data: SingleTurnRequest,
 }
@@ -202,8 +200,6 @@ pub struct SingleTurnRerunRequestEnvelope {
     pub version: String,
     #[serde(rename = "type")]
     pub message_type: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub stateful_customer: bool,
     pub data: SingleTurnRerunRequest,
 }
 
@@ -212,7 +208,6 @@ impl From<SingleTurnRequest> for SingleTurnRequestEnvelope {
         SingleTurnRequestEnvelope {
             version: crate::consts::version::PROTOCOL_VERSION.to_string(),
             message_type: "single_turn_request".to_string(),
-            stateful_customer: false,
             data,
         }
     }
@@ -223,7 +218,6 @@ impl From<SingleTurnRerunRequest> for SingleTurnRerunRequestEnvelope {
         SingleTurnRerunRequestEnvelope {
             version: crate::consts::version::PROTOCOL_VERSION.to_string(),
             message_type: "single_turn_rerun_request".to_string(),
-            stateful_customer: false,
             data,
         }
     }
