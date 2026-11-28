@@ -75,13 +75,15 @@ repository="${github_owner}/${github_repository}"
   fail "STATE_STORAGE_ACCOUNT must contain 3-24 lowercase letters or digits"
 
 progress "Using Azure subscription $subscription_id"
-progress "Registering Microsoft.CodeSigning"
-az provider register \
-  --subscription "$subscription_id" \
-  --namespace Microsoft.CodeSigning \
-  --wait \
-  --output none \
-  --only-show-errors
+for provider_namespace in Microsoft.CodeSigning Microsoft.Storage; do
+  progress "Registering $provider_namespace"
+  az provider register \
+    --subscription "$subscription_id" \
+    --namespace "$provider_namespace" \
+    --wait \
+    --output none \
+    --only-show-errors
+done
 
 progress "Reconciling resource groups"
 az group create \

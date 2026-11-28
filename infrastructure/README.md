@@ -43,7 +43,8 @@ The script is idempotent and can be rerun to reconcile the setup. It creates:
 - `cbl-cli-signing`, containing all managed Artifact Signing resources;
 - a GitHub OIDC credential scoped to the `azure-infrastructure` environment;
 - least-privilege state access and deployment roles; and
-- registration for the `Microsoft.CodeSigning` resource provider.
+- registration for the `Microsoft.CodeSigning` and `Microsoft.Storage`
+  resource providers.
 
 The defaults can be overridden with these environment variables:
 
