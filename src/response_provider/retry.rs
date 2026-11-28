@@ -27,10 +27,25 @@ pub fn parse_retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duratio
         .max()
 }
 
+#[cfg(test)]
 pub(crate) async fn run<F, Fut, R>(
+    attempt: F,
+    on_rate_limited: R,
+    stop: Option<oneshot::Receiver<()>>,
+) -> Result<ProviderCompletion, ProviderError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<ProviderCompletion, ProviderError>>,
+    R: FnMut(),
+{
+    run_with_deadline(attempt, on_rate_limited, stop, None).await
+}
+
+pub(crate) async fn run_with_deadline<F, Fut, R>(
     mut attempt: F,
     mut on_rate_limited: R,
     mut stop: Option<oneshot::Receiver<()>>,
+    retry_deadline: Option<tokio::time::Instant>,
 ) -> Result<ProviderCompletion, ProviderError>
 where
     F: FnMut() -> Fut,
@@ -55,11 +70,26 @@ where
         ) {
             return Err(error);
         }
+        if retry_deadline.is_some()
+            && !matches!(
+                error,
+                ProviderError::RateLimited {
+                    confirmed_http_429: true,
+                    ..
+                }
+            )
+        {
+            return Err(error);
+        }
         on_rate_limited();
         let Some((index, seconds)) = delays.next() else {
             return Err(error);
         };
         let delay = Duration::from_secs(seconds).max(error.retry_after().unwrap_or_default());
+        let now = tokio::time::Instant::now();
+        if retry_deadline.is_some_and(|deadline| delay >= deadline.saturating_duration_since(now)) {
+            return Err(error);
+        }
         tracing::warn!(
             retry = index + 1,
             delay_seconds = delay.as_secs_f64(),
@@ -72,6 +102,9 @@ where
             }
         } else {
             tokio::time::sleep(delay).await;
+        }
+        if retry_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+            return Err(error);
         }
     }
 }
@@ -127,6 +160,7 @@ mod tests {
         Err(ProviderError::RateLimited {
             message: "busy".into(),
             retry_after: seconds.map(Duration::from_secs),
+            confirmed_http_429: false,
         })
     }
 
@@ -259,6 +293,28 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
         tokio::time::advance(Duration::from_hours(2)).await;
         assert_eq!(slow.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_retry_requires_a_confirmed_429_and_time_for_backoff() {
+        for (confirmed, retry_after, expected_attempts) in
+            [(false, None, 1), (true, Some(60), 1), (true, None, 2)]
+        {
+            let error = limited(None)
+                .unwrap_err()
+                .with_http_retry_metadata(retry_after.map(Duration::from_secs), confirmed);
+            let provider = ScriptedProvider::new(vec![Err(error), Ok(success())]);
+            let messages = history();
+            let result = run_with_deadline(
+                || provider.generate_response(&messages),
+                || {},
+                None,
+                Some(Instant::now() + Duration::from_secs(10)),
+            )
+            .await;
+            assert_eq!(provider.calls.lock().unwrap().len(), expected_attempts);
+            assert_eq!(result.is_ok(), expected_attempts == 2);
+        }
     }
 
     #[test]

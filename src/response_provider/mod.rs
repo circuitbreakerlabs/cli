@@ -168,6 +168,7 @@ impl ProviderResponse {
             return Err(ProviderError::RateLimited {
                 message: String::from_utf8_lossy(&self.body).into_owned(),
                 retry_after: None,
+                confirmed_http_429: true,
             });
         }
         if !self.status.is_success() {

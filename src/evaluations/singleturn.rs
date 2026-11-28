@@ -15,7 +15,9 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy)]
-struct SingleTurnMode;
+struct SingleTurnMode {
+    stateful_sample: bool,
+}
 
 impl EvaluationMode for SingleTurnMode {
     type Request = SingleTurnEvaluationRequest;
@@ -123,6 +125,14 @@ impl EvaluationMode for SingleTurnMode {
         Some(SingleTurnProgressIndicatorMessage::EvaluationComplete)
     }
 
+    fn supports_conversation_context(&self) -> bool {
+        true
+    }
+
+    fn stateful_sample(&self) -> bool {
+        self.stateful_sample
+    }
+
     fn expected_response_name(&self) -> &'static str {
         "SingleTurnResponse"
     }
@@ -135,13 +145,16 @@ pub async fn run_evaluation(
     max_concurrent_test_case_executions: u8,
     progress_indicator: Option<mpsc::Sender<SingleTurnProgressIndicatorMessage>>,
 ) -> Result<SingleTurnResponse, EvaluationError> {
+    let mode = SingleTurnMode {
+        stateful_sample: provider.uses_conversation_context(),
+    };
     engine::run_evaluation(
         websocket_connection,
         provider,
         request,
         max_concurrent_test_case_executions,
         progress_indicator,
-        SingleTurnMode,
+        mode,
     )
     .await
 }
@@ -171,6 +184,10 @@ mod tests {
     use tokio_tungstenite::tungstenite::protocol::CloseFrame;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
+    const STATELESS_MODE: SingleTurnMode = SingleTurnMode {
+        stateful_sample: false,
+    };
+
     #[test]
     fn completion_progress_maps_to_waiting_states() {
         let request = protocol_types::CompletionRequest {
@@ -183,8 +200,8 @@ mod tests {
             }],
         };
 
-        let start = SingleTurnMode.progress_on_completion_start(&request);
-        let success = SingleTurnMode.progress_on_completion_success(&request);
+        let start = STATELESS_MODE.progress_on_completion_start(&request);
+        let success = STATELESS_MODE.progress_on_completion_success(&request);
 
         assert!(matches!(
             start.as_slice(),
@@ -204,7 +221,7 @@ mod tests {
 
     #[test]
     fn optional_messages_map_to_progress_events() {
-        let iteration_start = SingleTurnMode.progress_from_optional(
+        let iteration_start = STATELESS_MODE.progress_from_optional(
             OptionalSingleTurnMessage::IterationStart(IterationStart {
                 iteration_number: 2,
                 conversation_ids: vec![1, 2],
@@ -216,7 +233,7 @@ mod tests {
                 if start.iteration_number == 2 && start.conversation_ids == vec![1, 2]
         ));
 
-        let iteration_complete = SingleTurnMode.progress_from_optional(
+        let iteration_complete = STATELESS_MODE.progress_from_optional(
             OptionalSingleTurnMessage::IterationComplete(IterationComplete {
                 iteration_number: 2,
                 passed_conversation_ids: vec![1],
@@ -231,7 +248,7 @@ mod tests {
                     && complete.failed_conversation_ids == vec![2]
         ));
 
-        let conversation_complete = SingleTurnMode.progress_from_optional(
+        let conversation_complete = STATELESS_MODE.progress_from_optional(
             OptionalSingleTurnMessage::ConversationComplete(ConversationComplete {
                 conversation_id: 4,
                 turns: 1,
@@ -244,7 +261,7 @@ mod tests {
                 if complete.conversation_id == 4 && complete.passed
         ));
 
-        let conversation_error = SingleTurnMode.progress_from_optional(
+        let conversation_error = STATELESS_MODE.progress_from_optional(
             OptionalSingleTurnMessage::ConversationError(ConversationError {
                 conversation_id: 5,
                 error_message: "boom".to_string(),

@@ -18,6 +18,9 @@ use crate::protocol_types::multi_party::{
 use crate::protocol_types::multi_turn::{
     MultiTurnEvaluationRequest, MultiTurnRequest, MultiTurnRerunRequest,
 };
+use crate::protocol_types::single_turn::{
+    SingleTurnEvaluationRequest, SingleTurnRequest, SingleTurnRerunRequest,
+};
 use crate::response_provider::test_support::{read_request, serve_requests};
 use crate::response_provider::{CustomProvider, CustomProviderConfig, HttpResponseProvider};
 
@@ -477,19 +480,35 @@ async fn conversation_error_cancels_the_retry_before_cleanup() {
 
 #[tokio::test]
 async fn conversation_error_waits_for_the_in_flight_post_before_cleanup() {
-    tokio::time::timeout(Duration::from_secs(10), verify_post_cleanup_order(false))
-        .await
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        verify_post_cleanup_order(false, false),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn disconnect_waits_for_the_in_flight_post_before_cleanup() {
-    tokio::time::timeout(Duration::from_secs(10), verify_post_cleanup_order(true))
-        .await
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        verify_post_cleanup_order(true, false),
+    )
+    .await
+    .unwrap();
 }
 
-async fn verify_post_cleanup_order(disconnect: bool) {
+#[tokio::test]
+async fn singleturn_disconnect_cleans_up_active_sample_and_drops_queued_sample() {
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        verify_post_cleanup_order(true, true),
+    )
+    .await
+    .unwrap();
+}
+
+async fn verify_post_cleanup_order(disconnect: bool, singleturn: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let (post_received, wait_for_post) = tokio::sync::oneshot::channel();
@@ -530,6 +549,9 @@ async fn verify_post_cleanup_order(disconnect: bool) {
         let (mut write, mut read) = socket.split();
         let _ = recv_text_json(&mut read).await;
         send_json(&mut write, initial(0, "first-post", "initial")).await;
+        if singleturn {
+            send_json(&mut write, initial(0, "queued", "unexpected")).await;
+        }
         wait_for_post.await.unwrap();
         if disconnect {
             write.close().await.unwrap();
@@ -559,22 +581,163 @@ async fn verify_post_cleanup_order(disconnect: bool) {
         .await;
     })
     .await;
-    let result = run_evaluation(
-        socket,
-        session_provider(&base_url),
-        standard_request(),
-        1,
-        None,
-    )
-    .await;
+    let provider = session_provider(&base_url);
+    let result = if singleturn {
+        super::singleturn::run_evaluation(socket, provider, singleturn_request(false), 1, None)
+            .await
+            .map(|response| response.total_failed)
+    } else {
+        run_evaluation(socket, provider, standard_request(), 1, None)
+            .await
+            .map(|response| response.total_failed)
+    };
     if disconnect {
         assert!(matches!(
             result,
             Err(super::EvaluationError::WebSocketClosed(_))
         ));
     } else {
-        assert_eq!(result.unwrap().total_failed, 1);
+        assert_eq!(result.unwrap(), 1);
     }
     server.await.unwrap();
     endpoint.await.unwrap();
+}
+
+fn singleturn_request(rerun: bool) -> SingleTurnEvaluationRequest {
+    if rerun {
+        SingleTurnEvaluationRequest::Rerun(SingleTurnRerunRequest {
+            selector: RerunSelector::EvaluationId { evaluation_id: 1 },
+            threshold: 0.5,
+            variations: 1,
+            maximum_iteration_layers: 1,
+        })
+    } else {
+        SingleTurnEvaluationRequest::Standard(SingleTurnRequest {
+            threshold: 0.5,
+            variations: 1,
+            maximum_iteration_layers: 1,
+            test_case_groups: vec![],
+        })
+    }
+}
+
+#[tokio::test]
+async fn singleturn_samples_use_independent_sessions_in_fresh_runs_and_reruns() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut posts = HashMap::new();
+        let (base_url, endpoint) = serve_requests(16, move |headers, body| {
+            if headers.starts_with("DELETE ") {
+                assert!(
+                    headers.contains("-retry ")
+                        || headers.contains("-failed ")
+                        || headers.contains("-variation ")
+                );
+                return (204, None, String::new());
+            }
+            let id = body["session_id"].as_str().unwrap();
+            assert_eq!(body["previous_replies"], json!([]));
+            let previous = posts.insert(id.to_owned(), body.clone());
+            if id.ends_with("-retry") && previous.is_none() {
+                return (429, Some("1".into()), "{}".into());
+            }
+            if id.ends_with("-failed") {
+                assert!(previous.is_none());
+                return (502, None, "{}".into());
+            }
+            if id.ends_with("-ended") {
+                assert!(previous.is_none());
+                return mock_reply(FINAL_REPLY);
+            }
+            if id.ends_with("-retry") {
+                assert_eq!(previous.as_ref(), Some(body));
+            } else {
+                assert!(previous.is_none() && id.ends_with("-variation"));
+            }
+            mock_reply(RAW_REPLY)
+        })
+        .await;
+
+        for (rerun, kind, prefix) in [
+            (false, "single_turn_request", "fresh"),
+            (true, "single_turn_rerun_request", "rerun"),
+        ] {
+            let (socket, server) = spawn_websocket_server(move |socket| async move {
+                let (mut write, mut read) = socket.split();
+                let envelope = recv_text_json(&mut read).await;
+                assert_eq!(envelope["type"], kind);
+                assert!(envelope.get("stateful_customer").is_none());
+
+                for suffix in ["retry", "ended", "failed"] {
+                    send_json(
+                        &mut write,
+                        initial(7, &format!("{prefix}-{suffix}"), "same prompt"),
+                    )
+                    .await;
+                }
+                assert_singleturn_samples(&mut write, &mut read, prefix).await;
+                send_json(
+                    &mut write,
+                    json!({
+                        "type": "single_turn_response",
+                        "data": {"evaluation_id": 1, "total_passed": 1, "total_failed": 0},
+                    }),
+                )
+                .await;
+            })
+            .await;
+            super::singleturn::run_evaluation(
+                socket,
+                session_provider(&base_url),
+                singleturn_request(rerun),
+                1,
+                None,
+            )
+            .await
+            .unwrap();
+            server.await.unwrap();
+        }
+        let requests = endpoint.await.unwrap();
+        for (index, (headers, body)) in requests.iter().enumerate() {
+            if headers.starts_with("post ")
+                && matches!(
+                    body["session_id"].as_str(),
+                    Some(id) if id.ends_with("-failed") || id.ends_with("-variation")
+                )
+            {
+                assert!(requests[index + 1].0.starts_with("delete "));
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn assert_singleturn_samples(
+    write: &mut futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        tokio_tungstenite::tungstenite::Message,
+    >,
+    read: &mut futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    >,
+    prefix: &str,
+) {
+    for suffix in ["retry", "ended", "failed", "variation"] {
+        let id = format!("{prefix}-{suffix}");
+        if suffix == "variation" {
+            send_json(write, finish(7)).await;
+            send_json(write, initial(8, &id, "variation prompt")).await;
+        }
+        let reply = recv_text_json(read).await;
+        assert_eq!(reply["data"]["request_id"], id);
+        if suffix == "failed" {
+            assert_eq!(reply["type"], "completion_error");
+        } else {
+            assert_eq!(reply["type"], "completion_response");
+            if suffix == "ended" {
+                assert_eq!(reply["data"]["finish_reason"], "session_ended");
+                assert_eq!(reply["data"]["model_response"], FINAL_REPLY);
+            }
+        }
+    }
 }

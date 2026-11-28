@@ -62,10 +62,12 @@ impl HttpResponseProvider {
             url,
             elapsed: started.elapsed(),
         };
-        self.api
-            .parse_response(response)
-            .await
-            .map_err(|error| error.with_retry_after(retry_after))
+        self.api.parse_response(response).await.map_err(|error| {
+            error.with_http_retry_metadata(
+                retry_after,
+                status == reqwest::StatusCode::TOO_MANY_REQUESTS,
+            )
+        })
     }
 
     async fn send_request(
@@ -206,6 +208,7 @@ mod tests {
                 Err(ProviderError::RateLimited {
                     message: "busy".into(),
                     retry_after: Some(Duration::ZERO),
+                    confirmed_http_429: false,
                 }),
                 Ok(completion()),
             ],

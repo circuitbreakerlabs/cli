@@ -10,7 +10,7 @@ use crate::websockets::WebSocketConnection;
 
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -61,6 +61,7 @@ struct CompletionWork<ProgressMessage: 'static> {
     tasks: JoinSet<CompletionTaskOutput<ProgressMessage>>,
     queue: ExecutionQueue<protocol_types::CompletionRequest>,
     sessions: Option<Sessions>,
+    sample_stops: HashMap<String, oneshot::Sender<()>>,
 }
 
 impl<ProgressMessage: 'static> CompletionWork<ProgressMessage> {
@@ -68,6 +69,7 @@ impl<ProgressMessage: 'static> CompletionWork<ProgressMessage> {
         capacity: u8,
         uses_context: bool,
         supports_context: bool,
+        stateful_sample: bool,
     ) -> Result<Self, ProviderError> {
         if uses_context && !supports_context {
             return Err(ProviderError::Config(
@@ -77,15 +79,20 @@ impl<ProgressMessage: 'static> CompletionWork<ProgressMessage> {
         Ok(Self {
             tasks: JoinSet::new(),
             queue: ExecutionQueue::new(capacity),
-            sessions: uses_context.then(Sessions::default),
+            sessions: (uses_context && !stateful_sample).then(Sessions::default),
+            sample_stops: HashMap::new(),
         })
     }
 
     async fn finish(mut self, provider: &Arc<dyn ResponseProvider>) -> Result<(), EvaluationError> {
         if let Some(sessions) = self.sessions {
             sessions.finish(provider).await;
-        } else {
+        } else if self.sample_stops.is_empty() {
             self.tasks.abort_all();
+        } else {
+            for stop in self.sample_stops.into_values() {
+                let _ = stop.send(());
+            }
         }
         drain_completion_tasks(&mut self.tasks).await
     }
@@ -119,6 +126,10 @@ pub(super) trait EvaluationMode: Clone + Send + Sync + 'static {
     fn evaluation_complete_progress(&self) -> Option<Self::ProgressMessage>;
 
     fn expected_response_name(&self) -> &'static str;
+
+    fn stateful_sample(&self) -> bool {
+        false
+    }
 
     fn supports_conversation_context(&self) -> bool {
         false
@@ -181,14 +192,21 @@ async fn execute_completion_request<M: EvaluationMode>(
 ) -> CompletionTaskOutput<M::ProgressMessage> {
     use tracing::Instrument;
     let span = tracing::warn_span!("target_completion", request_id = %request.request_id);
-    let result = retry::run(
-        || async {
-            if let Some(context) = &context {
-                provider
-                    .generate_response_with_context(&request.messages, context)
-                    .await
-            } else {
-                provider.generate_response(&request.messages).await
+    let retry_deadline = mode
+        .stateful_sample()
+        .then(|| tokio::time::Instant::now() + Duration::from_secs(120));
+    let mut attempted = false;
+    let result = retry::run_with_deadline(
+        || {
+            attempted = true;
+            async {
+                if let Some(context) = &context {
+                    provider
+                        .generate_response_with_context(&request.messages, context)
+                        .await
+                } else {
+                    provider.generate_response(&request.messages).await
+                }
             }
         },
         || {
@@ -197,9 +215,28 @@ async fn execute_completion_request<M: EvaluationMode>(
             }
         },
         stop,
+        retry_deadline,
     )
     .instrument(span)
     .await;
+    if mode.stateful_sample()
+        && attempted
+        && let Some(mut context) = context
+    {
+        let ended_by_provider = result.as_ref().is_ok_and(|completion| {
+            completion.finish_reason.as_deref() == Some(crate::response_provider::SESSION_ENDED)
+        });
+        if !ended_by_provider {
+            if let Ok(completion) = &result {
+                context
+                    .assistant_replies
+                    .push(completion.message.content.clone());
+            }
+            if let Err(error) = provider.close_conversation(&context).await {
+                tracing::warn!(request_id = %request.request_id, %error, "Could not close provider conversation");
+            }
+        }
+    }
     match result {
         Ok(completion) => {
             if let Some(feedback) = concurrency_feedback {
@@ -253,6 +290,7 @@ where
         max_concurrent_test_case_executions,
         provider.uses_conversation_context(),
         mode.supports_conversation_context(),
+        mode.stateful_sample(),
     )?;
     let (mut write, mut read) = websocket_connection.split();
     write
@@ -267,6 +305,13 @@ where
                 join_result = work.tasks.join_next(), if !work.tasks.is_empty() => {
                     match join_result {
                         Some(Ok(output)) => {
+                            if mode.stateful_sample() {
+                                let request_id = match &output.outbound {
+                                    OutboundProtocolMessage::CompletionResponse(response) => &response.request_id,
+                                    OutboundProtocolMessage::CompletionError(error) => &error.request_id,
+                                };
+                                work.sample_stops.remove(request_id);
+                            }
                             if accept_completion(work.sessions.as_mut(), &output) {
                                 emit_progress(progress_indicator_ref, output.progress).await?;
                                 send_outbound(&mut write, OutboundEvent::Protocol(output.outbound)).await?;
@@ -431,6 +476,11 @@ where
                 continue;
             };
             Some(context.clone())
+        } else if mode.stateful_sample() {
+            Some(ConversationContext {
+                first_request_id: admitted.item.request_id.clone(),
+                assistant_replies: Vec::new(),
+            })
         } else {
             None
         };
@@ -442,11 +492,18 @@ where
         let provider = provider.clone();
         let mode = mode.clone();
         let (finished, wait_for_finish) = oneshot::channel();
-        let stop_signal = work.sessions.as_mut().map(|sessions| {
-            let (stop, stop_signal) = oneshot::channel();
-            sessions.started(id, stop, wait_for_finish);
-            stop_signal
-        });
+        let stop_signal = if mode.stateful_sample() {
+            let request_id = &admitted.item.request_id;
+            let (stop, signal) = oneshot::channel();
+            work.sample_stops.insert(request_id.clone(), stop);
+            Some(signal)
+        } else {
+            work.sessions.as_mut().map(|sessions| {
+                let (stop, stop_signal) = oneshot::channel();
+                sessions.started(id, stop, wait_for_finish);
+                stop_signal
+            })
+        };
         work.tasks.spawn(async move {
             let _permit = admitted.permit;
             let _finished = finished;
@@ -887,6 +944,7 @@ mod tests {
             vec![Err(ProviderError::RateLimited {
                 message: "busy".into(),
                 retry_after: None,
+                confirmed_http_429: false,
             })],
         );
         let called = api.parsed.clone();
