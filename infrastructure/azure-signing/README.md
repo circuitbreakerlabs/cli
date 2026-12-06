@@ -31,7 +31,9 @@ release identity `Artifact Signing Certificate Profile Signer` on each.
 
 Inspect the workflow's apply output or run `tofu output` to obtain the
 `cargo_dist_test_configuration` and `cargo_dist_production_configuration`
-values for the separate cargo-dist integration change.
+values accepted by cargo-dist's `azure-windows-sign` configuration. Releases
+use the production configuration from `dist-workspace.toml`; the test output is
+available for troubleshooting with the `PublicTrustTest` profile.
 
 ## Safety boundary
 
