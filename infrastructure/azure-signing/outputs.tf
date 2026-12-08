@@ -23,19 +23,19 @@ output "certificate_profiles" {
 }
 
 output "cargo_dist_test_configuration" {
-  description = "Values for a future cargo-dist PublicTrustTest signing configuration. Null until the profile exists."
+  description = "Values for the cargo-dist PublicTrustTest signing configuration. Null until the profile exists."
   value = contains(keys(azapi_resource.certificate_profile), "test") ? {
-    endpoint            = azurerm_trusted_signing_account.release.account_uri
-    certificate-account = azurerm_trusted_signing_account.release.name
-    certificate-profile = local.certificate_profiles.test.name
+    endpoint                 = azurerm_trusted_signing_account.release.account_uri
+    account-name             = azurerm_trusted_signing_account.release.name
+    certificate-profile-name = local.certificate_profiles.test.name
   } : null
 }
 
 output "cargo_dist_production_configuration" {
-  description = "Values for a future cargo-dist PublicTrust signing configuration. Null until the profile exists."
+  description = "Values for the cargo-dist PublicTrust signing configuration. Null until the profile exists."
   value = contains(keys(azapi_resource.certificate_profile), "production") ? {
-    endpoint            = azurerm_trusted_signing_account.release.account_uri
-    certificate-account = azurerm_trusted_signing_account.release.name
-    certificate-profile = local.certificate_profiles.production.name
+    endpoint                 = azurerm_trusted_signing_account.release.account_uri
+    account-name             = azurerm_trusted_signing_account.release.name
+    certificate-profile-name = local.certificate_profiles.production.name
   } : null
 }

@@ -4,7 +4,7 @@ members = ["cargo:."]
 # Config for 'dist'
 [dist]
 # The preferred dist version to use in CI (Cargo.toml SemVer syntax)
-cargo-dist-version = "0.30.4"
+cargo-dist-version = "0.34.0"
 # CI backends to support
 ci = "github"
 # The installers to generate for each app
@@ -24,6 +24,11 @@ merge-tasks = false
 default-features = false
 features = ["openai", "ollama", "custom", "livekit"]
 github-build-setup = "../livekit-build-setup.yml"
+
+[dist.azure-windows-sign]
+endpoint = "https://eus.codesigning.azure.net/"
+account-name = "cblclid6d0c82a"
+certificate-profile-name = "cbl-cli-production"
 
 [dist.github-custom-runners]
 x86_64-unknown-linux-gnu = "ubuntu-24.04"

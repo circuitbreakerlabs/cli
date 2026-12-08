@@ -104,6 +104,11 @@ the `AZURE_SIGNING_IDENTITY_VALIDATION_ID` variable on the
 `azure-infrastructure` environment and manually run the workflow. That apply
 creates both `PublicTrustTest` and `PublicTrust` profiles.
 
+The release workflow consumes the production profile through
+`dist-workspace.toml`. The `cargo_dist_test_configuration` and
+`cargo_dist_production_configuration` OpenTofu outputs expose the corresponding
+values using cargo-dist's configuration field names.
+
 The bootstrap resources are intentionally not tracked by OpenTofu. Changes to
 the deployment identity, OIDC trust, state storage, or bootstrap role grants
 must be reviewed and performed manually through this runbook.
