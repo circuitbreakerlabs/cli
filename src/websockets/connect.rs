@@ -37,6 +37,11 @@ pub async fn connect(
             .map_err(|e: InvalidHeaderValue| WebSocketError::Parsing(e.to_string()))?,
     );
 
+    request.headers_mut().insert(
+        "x-cbl-modal-status",
+        reqwest::header::HeaderValue::from_static("2"),
+    );
+
     let (ws_stream, _resp) = tokio_tungstenite::connect_async(request)
         .await
         .map_err(|e| WebSocketError::Connect(e.to_string()))?;

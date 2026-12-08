@@ -30,6 +30,10 @@ pub enum ConversationOutcome {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum MultiPartyProgressIndicatorMessage {
+    #[serde(rename = "modal_status")]
+    ComputeProviderStatus(crate::protocol_types::common::ComputeProviderStatus),
+    #[serde(skip)]
+    VoiceReady,
     #[serde(rename = "multiparty_evaluation_start")]
     EvaluationStart {
         conversation_ids: Vec<ConversationId>,
@@ -155,16 +159,27 @@ pub async fn render_task(
     mut rx: mpsc::Receiver<MultiPartyProgressIndicatorMessage>,
 ) -> Result<(), TuiError> {
     use MultiPartyProgressIndicatorMessage as Message;
+    let mut startup = super::common::ComputeProviderStartupView::default();
+    let mut startup_wait = super::common::StartupWait::default();
     let mut state = loop {
         match rx.recv().await {
             Some(Message::EvaluationStart {
                 conversation_ids,
                 max_turns,
             }) => break AppState::new(conversation_ids, max_turns),
+            Some(Message::ComputeProviderStatus(status)) => {
+                startup_wait.update(status);
+                startup.draw(startup_wait)?;
+            }
+            Some(Message::VoiceReady) => {
+                startup_wait.finish();
+                startup.clear()?;
+            }
             Some(_) => {}
             None => return Err(TuiError::ChannelClosed),
         }
     };
+    startup.clear()?;
     let height = u16::try_from(state.conversations.len().saturating_add(3)).unwrap_or(u16::MAX);
     let mut terminal = Terminal::with_options(
         CrosstermBackend::new(std::io::stdout()),

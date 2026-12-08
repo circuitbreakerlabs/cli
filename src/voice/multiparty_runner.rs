@@ -120,7 +120,14 @@ pub async fn run_multiparty(
                                 ServerMessage::Endpoint(event) => {
                                     event.validate()?;
                                     match event {
-                                        EndpointEvent::VoiceReady { version: ProtocolVersion::V2 } => continue,
+                                        EndpointEvent::VoiceReady { version: ProtocolVersion::V2 } => {
+                                            forward_progress(progress.as_ref(), MultiPartyProgressIndicatorMessage::VoiceReady).await;
+                                            continue;
+                                        }
+                                        EndpointEvent::ComputeProviderStatus { data } => {
+                                            forward_progress(progress.as_ref(), MultiPartyProgressIndicatorMessage::ComputeProviderStatus(data)).await;
+                                            continue;
+                                        }
                                         EndpointEvent::VoiceReady { .. } => return Err(Error::Protocol),
                                         EndpointEvent::VoiceResult { data } => return Ok(data),
                                         EndpointEvent::VoiceError { code, .. } => return Err(Error::Remote(code)),

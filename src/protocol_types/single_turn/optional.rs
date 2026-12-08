@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum OptionalSingleTurnMessage {
+    ComputeProviderStatus(crate::protocol_types::common::ComputeProviderStatus),
     IterationStart(IterationStart),
     IterationComplete(IterationComplete),
     ConversationComplete(ConversationComplete),

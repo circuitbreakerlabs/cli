@@ -85,3 +85,16 @@ mod tests {
         assert!(envelope.data.passed);
     }
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputeProviderPhase {
+    Waiting,
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComputeProviderStatus {
+    pub phase: ComputeProviderPhase,
+}
