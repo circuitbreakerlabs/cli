@@ -146,6 +146,10 @@ pub enum RequestKind {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::enum_variant_names)]
 pub enum EndpointEvent<R> {
+    #[serde(rename = "modal_status")]
+    ComputeProviderStatus {
+        data: crate::protocol_types::common::ComputeProviderStatus,
+    },
     VoiceReady {
         version: ProtocolVersion,
     },
@@ -410,5 +414,22 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(playback_cancel, Command::PlaybackCancel { .. }));
+    }
+}
+
+#[cfg(test)]
+mod compute_provider_status_tests {
+    use super::{EndpointEvent, ServerMessage, SingleTurnProgressEvent};
+    use crate::protocol_types::common::ComputeProviderPhase;
+
+    #[test]
+    fn decodes_compute_provider_status_before_ready() {
+        let frame = r#"{"type":"modal_status","data":{"phase":"waiting"}}"#;
+        let event: ServerMessage<(), SingleTurnProgressEvent> =
+            serde_json::from_str(frame).unwrap();
+        assert!(
+            matches!(event, ServerMessage::Endpoint(EndpointEvent::ComputeProviderStatus { data })
+            if data.phase == ComputeProviderPhase::Waiting)
+        );
     }
 }

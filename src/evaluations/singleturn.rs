@@ -77,6 +77,11 @@ impl EvaluationMode for SingleTurnMode {
 
     fn progress_from_optional(&self, message: Self::OptionalMessage) -> Vec<Self::ProgressMessage> {
         match message {
+            OptionalSingleTurnMessage::ComputeProviderStatus(status) => {
+                vec![SingleTurnProgressIndicatorMessage::ComputeProviderStatus(
+                    status,
+                )]
+            }
             OptionalSingleTurnMessage::IterationStart(iteration_start) => {
                 tracing::info!(
                     "Received IterationStart message: iteration_number={}, conversation_ids={:?}",

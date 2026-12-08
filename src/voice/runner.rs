@@ -118,6 +118,7 @@ enum VoiceResult {
 }
 
 enum Incoming {
+    ComputeProviderStatus(crate::protocol_types::common::ComputeProviderStatus),
     Ready(ProtocolVersion),
     Error(super::common_protocol::VoiceErrorCode),
     Result(VoiceResult),
@@ -177,7 +178,14 @@ async fn run_inner(
                                 return Err(Error::Protocol);
                             }
                             match incoming {
-                                Incoming::Ready(ProtocolVersion::V1) => continue,
+                                Incoming::Ready(ProtocolVersion::V1) => {
+                                    forward_compute_provider_status(&progress, None).await;
+                                    continue;
+                                }
+                                Incoming::ComputeProviderStatus(status) => {
+                                    forward_compute_provider_status(&progress, Some(status)).await;
+                                    continue;
+                                }
                                 Incoming::Ready(_) => return Err(Error::Protocol),
                                 Incoming::Error(code) => return Err(Error::Remote(code)),
                                 Incoming::Result(result) => return Ok(result),
@@ -320,6 +328,9 @@ fn parse_incoming(text: &str, progress: &Progress) -> Result<Incoming> {
                     event.validate()?;
                     match event {
                         EndpointEvent::VoiceReady { version } => Incoming::Ready(version),
+                        EndpointEvent::ComputeProviderStatus { data } => {
+                            Incoming::ComputeProviderStatus(data)
+                        }
                         EndpointEvent::VoiceError { code, .. } => Incoming::Error(code),
                         EndpointEvent::VoiceResult { data } => {
                             Incoming::Result(VoiceResult::Single(data))
@@ -338,6 +349,9 @@ fn parse_incoming(text: &str, progress: &Progress) -> Result<Incoming> {
                     event.validate()?;
                     match event {
                         EndpointEvent::VoiceReady { version } => Incoming::Ready(version),
+                        EndpointEvent::ComputeProviderStatus { data } => {
+                            Incoming::ComputeProviderStatus(data)
+                        }
                         EndpointEvent::VoiceError { code, .. } => Incoming::Error(code),
                         EndpointEvent::VoiceResult { data } => {
                             Incoming::Result(VoiceResult::Multi(data))
@@ -348,6 +362,31 @@ fn parse_incoming(text: &str, progress: &Progress) -> Result<Incoming> {
                 ServerMessage::Command(command) => Incoming::Command(command),
             })
         }
+    }
+}
+
+async fn forward_compute_provider_status(
+    progress: &Progress,
+    status: Option<crate::protocol_types::common::ComputeProviderStatus>,
+) {
+    match progress {
+        Progress::Single(Some(tx)) => {
+            let _ = tx
+                .send(status.map_or(
+                    SingleTurnProgressIndicatorMessage::VoiceReady,
+                    SingleTurnProgressIndicatorMessage::ComputeProviderStatus,
+                ))
+                .await;
+        }
+        Progress::Multi(Some(tx)) => {
+            let _ = tx
+                .send(status.map_or(
+                    MultiTurnProgressIndicatorMessage::VoiceReady,
+                    MultiTurnProgressIndicatorMessage::ComputeProviderStatus,
+                ))
+                .await;
+        }
+        _ => {}
     }
 }
 

@@ -18,6 +18,8 @@ use crate::protocol_types::ConversationId;
 use crate::protocol_types::common::{ConversationComplete, ConversationError};
 
 pub enum MultiTurnProgressIndicatorMessage {
+    ComputeProviderStatus(crate::protocol_types::common::ComputeProviderStatus),
+    VoiceReady,
     EvaluationStart {
         conversation_ids: Vec<i32>,
         max_turns: usize,
@@ -102,8 +104,22 @@ pub async fn render_task(
 ) -> Result<(), TuiError> {
     let state = Arc::new(RwLock::new(AppState::default()));
 
+    let mut startup_wait = super::common::StartupWait::default();
+    let mut startup = super::common::ComputeProviderStartupView::default();
     let (num_cases, _max_turns) = loop {
-        if let Some(msg) = rx.recv().await {
+        if let Some(msg) = startup.recv(&mut rx, startup_wait).await? {
+            match msg {
+                MultiTurnProgressIndicatorMessage::ComputeProviderStatus(status) => {
+                    startup_wait.update(status);
+                    continue;
+                }
+                MultiTurnProgressIndicatorMessage::VoiceReady => {
+                    startup_wait.finish();
+                    startup.clear()?;
+                    continue;
+                }
+                _ => {}
+            }
             if let MultiTurnProgressIndicatorMessage::EvaluationStart {
                 conversation_ids,
                 max_turns,
@@ -130,6 +146,7 @@ pub async fn render_task(
         }
     };
 
+    startup.clear()?;
     let stdout = std::io::stdout();
     let backend = CrosstermBackend::new(stdout);
     let options = ratatui::TerminalOptions {
@@ -143,16 +160,16 @@ pub async fn render_task(
     let start = Instant::now();
     let mut render_interval = tokio::time::interval(Duration::from_millis(50));
 
-    loop {
+    let result = loop {
         tokio::select! {
             msg = rx.recv() => {
                 match msg {
                     Some(msg) => {
                         if handle_message(&state, msg).await? {
-                            break;
+                            break Ok(());
                         }
                     }
-                    None => return Err(TuiError::ChannelClosed),
+                    None => break Err(TuiError::ChannelClosed),
                 }
             }
             _ = render_interval.tick() => {}
@@ -160,6 +177,10 @@ pub async fn render_task(
 
         let state_guard = state.read().await;
         render(&mut terminal, &state_guard, start)?;
+    };
+    if let Err(error) = result {
+        terminal.clear()?;
+        return Err(error);
     }
 
     let state_guard = state.read().await;
@@ -184,6 +205,8 @@ async fn handle_message(
     let mut state = state.write().await;
 
     match msg {
+        MultiTurnProgressIndicatorMessage::ComputeProviderStatus(_)
+        | MultiTurnProgressIndicatorMessage::VoiceReady => {}
         MultiTurnProgressIndicatorMessage::EvaluationStart { .. } => {
             tracing::warn!("Received duplicate EvaluationStart message, ignoring");
         }

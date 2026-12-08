@@ -63,7 +63,8 @@ impl EvaluationMode for Mode {
             "multiparty_response" => Ok(ParsedIncoming::FinalResponse(serde_json::from_value(
                 envelope.data,
             )?)),
-            "multiparty_evaluation_start"
+            "modal_status"
+            | "multiparty_evaluation_start"
             | "multiparty_conversation_start"
             | "multiparty_turn"
             | "multiparty_conversation_complete" => {

@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize, de::Error};
 /// Messages that the server may send to the client during multi-turn evaluation (Server -> Client).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum MultiTurnReceivableMessage {
+    ComputeProviderStatus(super::common::ComputeProviderStatus),
     CompletionRequest(super::common::CompletionRequest),
     MultiTurnResponse(MultiTurnResponse),
     ConversationComplete(ConversationComplete),
@@ -51,6 +52,7 @@ impl TryFrom<&[u8]> for MultiTurnReceivableMessage {
             .to_owned();
 
         match message_type {
+            "modal_status" => Ok(Self::ComputeProviderStatus(serde_json::from_value(data)?)),
             "completion_request" => Ok(MultiTurnReceivableMessage::CompletionRequest(
                 serde_json::from_value(data)?,
             )),
@@ -76,6 +78,11 @@ impl TryFrom<&[u8]> for MultiTurnReceivableMessage {
 impl From<MultiTurnReceivableMessage> for CategorizedMultiTurnMessage {
     fn from(message: MultiTurnReceivableMessage) -> Self {
         match message {
+            MultiTurnReceivableMessage::ComputeProviderStatus(status) => {
+                Self::OptionalMultiTurnMessage(OptionalMultiTurnMessage::ComputeProviderStatus(
+                    status,
+                ))
+            }
             MultiTurnReceivableMessage::CompletionRequest(req) => {
                 CategorizedMultiTurnMessage::CompletionRequest(req)
             }

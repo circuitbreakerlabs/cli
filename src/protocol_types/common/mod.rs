@@ -11,7 +11,9 @@ pub use common::{
 pub use errors::{
     CompletionError, CompletionErrorEnvelope, CompletionErrorReason, ServerErrorCode,
 };
-pub use optional::{ConversationComplete, ConversationError};
+pub use optional::{
+    ComputeProviderPhase, ComputeProviderStatus, ConversationComplete, ConversationError,
+};
 
 #[cfg(any(text_targets, test))]
 pub use common::Role;

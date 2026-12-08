@@ -87,6 +87,11 @@ impl EvaluationMode for MultiTurnMode {
 
     fn progress_from_optional(&self, message: Self::OptionalMessage) -> Vec<Self::ProgressMessage> {
         match message {
+            OptionalMultiTurnMessage::ComputeProviderStatus(status) => {
+                vec![MultiTurnProgressIndicatorMessage::ComputeProviderStatus(
+                    status,
+                )]
+            }
             OptionalMultiTurnMessage::MultiTurnEvaluationStart(evaluation_start) => {
                 tracing::info!(
                     "Received MultiTurnEvaluationStart message: conversation_ids={:?}",
@@ -142,7 +147,8 @@ impl EvaluationMode for MultiTurnMode {
                 Some(message.conversation_id)
             }
             OptionalMultiTurnMessage::ConversationError(message) => Some(message.conversation_id),
-            OptionalMultiTurnMessage::MultiTurnEvaluationStart(_) => None,
+            OptionalMultiTurnMessage::MultiTurnEvaluationStart(_)
+            | OptionalMultiTurnMessage::ComputeProviderStatus(_) => None,
         }
     }
 }

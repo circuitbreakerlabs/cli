@@ -19,6 +19,8 @@ use crate::protocol_types::common::{ConversationComplete, ConversationError};
 use crate::protocol_types::single_turn::{IterationComplete, IterationStart};
 
 pub enum SingleTurnProgressIndicatorMessage {
+    ComputeProviderStatus(crate::protocol_types::common::ComputeProviderStatus),
+    VoiceReady,
     IterationStart(IterationStart),
     IterationComplete(IterationComplete),
     ConversationComplete(ConversationComplete),
@@ -68,6 +70,7 @@ impl From<IterationState> for CompletedIteration {
 
 #[derive(Clone, Debug, Default)]
 struct AppState {
+    startup_wait: super::common::StartupWait,
     current_iteration: Option<IterationState>,
     completed_iterations: Vec<CompletedIteration>,
 }
@@ -180,7 +183,8 @@ pub async fn render_task(
     let viewport_height = maximum_iteration_layers // summary line per layer
     + 1 // header
     + 1 // blank
-    + 3; // grid
+    + 3 // grid
+    + 1; // Provider startup header
     let options = ratatui::TerminalOptions {
         viewport: ratatui::Viewport::Inline(
             u16::try_from(viewport_height).expect("viewport height should fit in u16"),
@@ -191,16 +195,16 @@ pub async fn render_task(
     let start = Instant::now();
     let mut render_interval = tokio::time::interval(Duration::from_millis(50));
 
-    loop {
+    let result = loop {
         tokio::select! {
             msg = progress_rx.recv() => {
                 match msg {
                     Some(msg) => {
                         if handle_message(&state, msg).await? {
-                            break;
+                            break Ok(());
                         }
                     }
-                    None => return Err(TuiError::ChannelClosed),
+                    None => break Err(TuiError::ChannelClosed),
                 }
             }
             _ = render_interval.tick() => {}
@@ -208,6 +212,10 @@ pub async fn render_task(
 
         let state_guard = state.read().await;
         render(&mut terminal, &state_guard, start)?;
+    };
+    if let Err(error) = result {
+        terminal.clear()?;
+        return Err(error);
     }
 
     let state_guard = state.read().await;
@@ -246,7 +254,12 @@ async fn handle_message(
     let mut state = state.write().await;
 
     match msg {
+        SingleTurnProgressIndicatorMessage::ComputeProviderStatus(status) => {
+            state.startup_wait.update(status);
+        }
+        SingleTurnProgressIndicatorMessage::VoiceReady => state.startup_wait.finish(),
         SingleTurnProgressIndicatorMessage::IterationStart(iteration_start) => {
+            state.startup_wait.finish();
             let conversations = iteration_start
                 .conversation_ids
                 .iter()
@@ -397,6 +410,9 @@ fn render(
                 &state.completed_iterations,
             ));
 
+            if let Some(compute_provider_header) = state.startup_wait.line(elapsed_spinner_frames) {
+                rows.push(Row::new(vec![Cell::from(compute_provider_header)]));
+            }
             if let Some(iteration) = &state.current_iteration
                 && !iteration.completed
             {

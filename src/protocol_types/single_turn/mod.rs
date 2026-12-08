@@ -21,6 +21,7 @@ pub use response::SingleTurnResponse;
 /// Messages that the server may send to the client during single-turn evaluation (Server -> Client).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SingleTurnReceivableMessage {
+    ComputeProviderStatus(super::common::ComputeProviderStatus),
     CompletionRequest(CompletionRequest),
     SingleTurnResponse(SingleTurnResponse),
     IterationStart(IterationStart),
@@ -53,6 +54,7 @@ impl TryFrom<&[u8]> for SingleTurnReceivableMessage {
             .to_owned();
 
         match message_type {
+            "modal_status" => Ok(Self::ComputeProviderStatus(serde_json::from_value(data)?)),
             "completion_request" => Ok(SingleTurnReceivableMessage::CompletionRequest(
                 serde_json::from_value(data)?,
             )),
@@ -81,6 +83,11 @@ impl TryFrom<&[u8]> for SingleTurnReceivableMessage {
 impl From<SingleTurnReceivableMessage> for CategorizedSingleTurnMessage {
     fn from(message: SingleTurnReceivableMessage) -> Self {
         match message {
+            SingleTurnReceivableMessage::ComputeProviderStatus(status) => {
+                Self::OptionalSingleTurnMessage(OptionalSingleTurnMessage::ComputeProviderStatus(
+                    status,
+                ))
+            }
             SingleTurnReceivableMessage::CompletionRequest(req) => {
                 CategorizedSingleTurnMessage::CompletionRequest(req)
             }

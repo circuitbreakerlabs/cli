@@ -218,6 +218,10 @@ pub enum RequestKind {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::enum_variant_names)]
 pub enum EndpointEvent {
+    #[serde(rename = "modal_status")]
+    ComputeProviderStatus {
+        data: crate::protocol_types::common::ComputeProviderStatus,
+    },
     VoiceReady {
         version: ProtocolVersion,
     },
