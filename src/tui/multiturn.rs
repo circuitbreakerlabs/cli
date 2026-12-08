@@ -107,11 +107,10 @@ pub async fn render_task(
     let mut startup_wait = super::common::StartupWait::default();
     let mut startup = super::common::ComputeProviderStartupView::default();
     let (num_cases, _max_turns) = loop {
-        if let Some(msg) = rx.recv().await {
+        if let Some(msg) = startup.recv(&mut rx, startup_wait).await? {
             match msg {
                 MultiTurnProgressIndicatorMessage::ComputeProviderStatus(status) => {
                     startup_wait.update(status);
-                    startup.draw(startup_wait)?;
                     continue;
                 }
                 MultiTurnProgressIndicatorMessage::VoiceReady => {

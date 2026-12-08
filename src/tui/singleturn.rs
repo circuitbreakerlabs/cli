@@ -410,8 +410,7 @@ fn render(
                 &state.completed_iterations,
             ));
 
-            let compute_provider_header = state.startup_wait.label();
-            if !compute_provider_header.is_empty() {
+            if let Some(compute_provider_header) = state.startup_wait.line(elapsed_spinner_frames) {
                 rows.push(Row::new(vec![Cell::from(compute_provider_header)]));
             }
             if let Some(iteration) = &state.current_iteration

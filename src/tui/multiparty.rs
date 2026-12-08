@@ -162,14 +162,13 @@ pub async fn render_task(
     let mut startup = super::common::ComputeProviderStartupView::default();
     let mut startup_wait = super::common::StartupWait::default();
     let mut state = loop {
-        match rx.recv().await {
+        match startup.recv(&mut rx, startup_wait).await? {
             Some(Message::EvaluationStart {
                 conversation_ids,
                 max_turns,
             }) => break AppState::new(conversation_ids, max_turns),
             Some(Message::ComputeProviderStatus(status)) => {
                 startup_wait.update(status);
-                startup.draw(startup_wait)?;
             }
             Some(Message::VoiceReady) => {
                 startup_wait.finish();

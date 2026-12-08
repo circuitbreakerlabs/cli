@@ -1,5 +1,7 @@
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
+use std::time::Duration;
+use tokio::sync::mpsc;
 
 #[derive(Clone, Debug)]
 pub enum WaitingFor {
@@ -98,12 +100,14 @@ impl StartupWait {
         *self = Self::Finished;
     }
 
-    pub(super) fn label(self) -> &'static str {
-        if self == Self::Waiting {
-            "Waiting for compute allocation"
-        } else {
-            ""
-        }
+    pub(super) fn line(self, spinner_frame: usize) -> Option<Line<'static>> {
+        (self == Self::Waiting).then(|| {
+            let spinner = DOTS_SPINNER_FRAMES[spinner_frame % DOTS_SPINNER_FRAMES.len()];
+            Line::from(vec![
+                Span::styled(spinner.to_string(), Style::default().fg(Color::Blue)),
+                Span::raw(" Waiting for compute allocation"),
+            ])
+        })
     }
 }
 
@@ -113,11 +117,34 @@ pub(super) struct ComputeProviderStartupView {
 }
 
 impl ComputeProviderStartupView {
-    pub(super) fn draw(&mut self, wait: StartupWait) -> Result<(), super::err::TuiError> {
-        let label = wait.label();
-        if label.is_empty() {
-            return self.clear();
+    pub(super) async fn recv<M>(
+        &mut self,
+        rx: &mut mpsc::Receiver<M>,
+        wait: StartupWait,
+    ) -> Result<Option<M>, super::err::TuiError> {
+        if wait != StartupWait::Waiting {
+            self.clear()?;
+            return Ok(rx.recv().await);
         }
+
+        let mut ticker = tokio::time::interval(Duration::from_millis(100));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut spinner_frame = 0;
+        loop {
+            tokio::select! {
+                biased;
+                message = rx.recv() => return Ok(message),
+                _ = ticker.tick() => {
+                    if let Some(line) = wait.line(spinner_frame) {
+                        self.draw(line)?;
+                    }
+                    spinner_frame = (spinner_frame + 1) % DOTS_SPINNER_FRAMES.len();
+                }
+            }
+        }
+    }
+
+    fn draw(&mut self, line: Line<'static>) -> Result<(), super::err::TuiError> {
         if self.terminal.is_none() {
             self.terminal = Some(ratatui::Terminal::with_options(
                 ratatui::backend::CrosstermBackend::new(std::io::stdout()),
@@ -129,7 +156,7 @@ impl ComputeProviderStartupView {
         if let Some(terminal) = &mut self.terminal {
             terminal
                 .draw(|frame| {
-                    frame.render_widget(ratatui::widgets::Paragraph::new(label), frame.area());
+                    frame.render_widget(ratatui::widgets::Paragraph::new(line), frame.area());
                 })
                 .map_err(|error| super::err::TuiError::Render(error.to_string()))?;
         }
@@ -155,16 +182,23 @@ mod compute_provider_wait_tests {
     use super::{ComputeProviderPhase, ComputeProviderStatus, StartupWait};
 
     #[test]
-    fn startup_wait_clears_and_cannot_reopen_after_startup() {
+    fn startup_wait_animates_and_cannot_reopen_after_startup() {
         let mut wait = StartupWait::default();
         wait.update(ComputeProviderStatus {
             phase: ComputeProviderPhase::Waiting,
         });
-        assert_eq!(wait.label(), "Waiting for compute allocation");
+        assert_eq!(
+            wait.line(0).unwrap().to_string(),
+            "⠋ Waiting for compute allocation"
+        );
+        assert_eq!(
+            wait.line(1).unwrap().to_string(),
+            "⠙ Waiting for compute allocation"
+        );
         wait.finish();
         wait.update(ComputeProviderStatus {
             phase: ComputeProviderPhase::Waiting,
         });
-        assert_eq!(wait.label(), "");
+        assert!(wait.line(0).is_none());
     }
 }
