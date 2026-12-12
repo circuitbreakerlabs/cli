@@ -7,6 +7,8 @@ pub enum ProtocolVersion {
     V1,
     #[serde(rename = "2")]
     V2,
+    #[serde(rename = "3")]
+    V3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +84,7 @@ mod tests {
     #[test]
     fn shared_wire_values_are_closed_and_stable() {
         assert_eq!(serde_json::to_value(ProtocolVersion::V1).unwrap(), "1");
-        assert_eq!(serde_json::to_value(ProtocolVersion::V2).unwrap(), "2");
+        assert_eq!(serde_json::to_value(ProtocolVersion::V3).unwrap(), "3");
         assert_eq!(
             serde_json::to_value(VoiceTransport::Livekit).unwrap(),
             "livekit"
@@ -91,7 +93,7 @@ mod tests {
             serde_json::to_value(SessionErrorCode::InvalidResponse).unwrap(),
             "invalid_response"
         );
-        assert!(serde_json::from_str::<ProtocolVersion>(r#""3""#).is_err());
+        assert!(serde_json::from_str::<ProtocolVersion>(r#""4""#).is_err());
         assert!(serde_json::from_str::<VoiceTransport>(r#""unknown""#).is_err());
     }
 }

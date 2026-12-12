@@ -146,7 +146,7 @@ mod routing_tests {
 
     #[cfg(feature = "livekit")]
     #[test]
-    fn multiparty_livekit_uses_v2_voice_endpoints() {
+    fn multiparty_livekit_uses_v3_voice_endpoints() {
         for rerun in [false, true] {
             let mut argv = vec!["cbl", "--cbl-api-key", "unused", "eval"];
             if rerun {

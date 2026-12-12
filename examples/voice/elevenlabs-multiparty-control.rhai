@@ -1,4 +1,4 @@
-// Multiparty voice protocol v2 control hooks. Each exchange contains an ordered
+// Multiparty voice protocol v3 control hooks. Each exchange contains an ordered
 // logical-speaker manifest but is played through one LiveKit participant/track.
 fn on_session_event(event, state) {
     let actions = [];
