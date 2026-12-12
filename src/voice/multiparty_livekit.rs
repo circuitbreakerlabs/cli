@@ -1,10 +1,10 @@
-//! Native `LiveKit` adapter for the multiparty voice v2 exchange protocol.
+//! Native `LiveKit` adapter for the multiparty voice v3 exchange protocol.
 use super::{
     Error, Result,
     config::Config,
     hooks::{
-        self, Hooks, ProviderEvent, TargetEvent, V2Action as Action, V2BootstrapContext,
-        V2SessionEvent, provider_event,
+        self, Hooks, ProviderEvent, TargetEvent, V3Action as Action, V3BootstrapContext,
+        V3SessionEvent, provider_event,
     },
     multiparty_protocol::{
         Audio, AudioHeader, Command, DeliveryMode, ExchangeInput, FRAME_BYTES, Input,
@@ -26,7 +26,6 @@ use livekit::{
 use serde_json::Value;
 use std::{
     borrow::Cow,
-    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -52,9 +51,9 @@ pub async fn connect(
             .map_err(|_| Error::Transport)?
             .as_nanos()
     );
-    let context = V2BootstrapContext {
+    let context = V3BootstrapContext {
         base: config.context(spec.session_id, spec.max_exchanges)?,
-        protocol_version: "2",
+        protocol_version: "3",
         conversation_id: spec.conversation_id,
         delivery_mode: DeliveryMode::SingleVirtualParticipant,
         participants: spec.participants.clone(),
@@ -101,6 +100,7 @@ struct State {
     ready: bool,
     exchange_ready: bool,
     input_ended: bool,
+    speaker_start_offset: u64,
     caller_playing: bool,
     playback_complete: bool,
     response_started: bool,
@@ -120,7 +120,10 @@ enum Media {
 }
 
 enum Publish {
-    Audio(Vec<u8>),
+    Audio {
+        pcm: Vec<u8>,
+        speaker_start: Option<(u64, u64)>,
+    },
     End,
 }
 
@@ -157,7 +160,7 @@ impl Session {
     async fn close_controls(&mut self) -> Result<()> {
         let mut actions = self
             .hooks
-            .multiparty_event(false, V2SessionEvent::Closing)?;
+            .multiparty_event(false, V3SessionEvent::Closing)?;
         if actions.is_empty() {
             return Ok(());
         }
@@ -321,11 +324,13 @@ impl Session {
         };
         let publisher_generation = Arc::clone(&caller_generation);
         let publisher_reset = reset_tx.clone();
+        let session_id = self.spec.session_id;
         tasks.spawn(async move {
             let mut first_frame = true;
+            let mut previous_frame_end: Option<Instant> = None;
             while let Some(command) = publish_rx.recv().await {
                 match command {
-                    Publish::Audio(pcm) => {
+                    Publish::Audio { pcm, speaker_start } => {
                         for (index, samples) in native_frames(&pcm).into_iter().enumerate() {
                             let frame = AudioFrame {
                                 data: Cow::Owned(samples),
@@ -337,6 +342,20 @@ impl Session {
                                 let _ = publisher_events.send(Media::Failed).await;
                                 return;
                             }
+                            if index == 0
+                                && let Some((exchange_id, utterance_id)) = speaker_start
+                            {
+                                let gap_ms = previous_frame_end.map_or(0.0, |end| {
+                                    Instant::now().duration_since(end).as_secs_f64() * 1000.0
+                                });
+                                tracing::info!(
+                                    session_id,
+                                    exchange_id,
+                                    utterance_id,
+                                    gap_ms,
+                                    "voice_diag: multiparty speaker audio started"
+                                );
+                            }
                             if index == 0 && first_frame {
                                 first_frame = false;
                                 let generation =
@@ -345,12 +364,14 @@ impl Session {
                             }
                             tokio::time::sleep(Duration::from_millis(10)).await;
                         }
+                        previous_frame_end = Some(Instant::now());
                         if publisher_events.send(Media::Consumed).await.is_err() {
                             break;
                         }
                     }
                     Publish::End => {
                         first_frame = true;
+                        previous_frame_end = None;
                         if publisher_events.send(Media::Published).await.is_err() {
                             break;
                         }
@@ -367,8 +388,8 @@ impl Session {
         playback_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let initial = self.hooks.multiparty_event(
             false,
-            V2SessionEvent::Connected {
-                protocol_version: "2",
+            V3SessionEvent::Connected {
+                protocol_version: "3",
                 session_id: self.spec.session_id,
                 conversation_id: self.spec.conversation_id,
                 delivery_mode: DeliveryMode::SingleVirtualParticipant,
@@ -390,7 +411,7 @@ impl Session {
                 .unwrap_or_else(|| Instant::now() + Duration::from_hours(1));
             tokio::select! {
                 _ = playback_tick.tick(), if self.config.playback_ticks && state.caller_playing => {
-                    let actions = self.hooks.multiparty_event(false, V2SessionEvent::PlaybackTick { exchange_id: state.exchange })?;
+                    let actions = self.hooks.multiparty_event(false, V3SessionEvent::PlaybackTick { exchange_id: state.exchange })?;
                     self.actions(actions, &mut state, output, &metadata).await?;
                 }
                 changed = caller_gate_rx.changed() => {
@@ -421,7 +442,7 @@ impl Session {
                     return Err(Error::Timeout);
                 }
                 message = input.recv() => match message.ok_or(Error::Transport)? {
-                    Input::Control(Command::ExchangeStart { exchange_id, inputs, timeout_ms, .. }) => {
+                    Input::Control(Command::ExchangeStart { exchange_id, input, timeout_ms, .. }) => {
                         if !state.ready
                             || (state.exchange != 0 && !state.response_complete)
                             || exchange_id != state.exchange + 1
@@ -429,31 +450,44 @@ impl Session {
                         {
                             return Err(Error::Protocol);
                         }
-                        validate_manifest(&self.spec, &inputs)?;
+                        validate_speaker(&self.spec, 0, &input)?;
                         state = State {
                             exchange: exchange_id,
                             ready: true,
                             caller_playing: true,
-                            inputs,
+                            inputs: vec![input],
                             completion_timeout: Duration::from_millis(timeout_ms.min(3_300_000)),
                             ..State::default()
                         };
-                        let actions = self.hooks.multiparty_event(false, V2SessionEvent::ExchangeStart {
+                        let actions = self.hooks.multiparty_event(false, V3SessionEvent::ExchangeStart {
                             exchange_id: state.exchange,
                             inputs: state.inputs.clone(),
                         })?;
                         self.actions(actions, &mut state, output, &metadata).await?;
                         playback_tick.reset();
                     }
+                    Input::Control(Command::ExchangeInput { exchange_id, input, .. }) => {
+                        if exchange_id != state.exchange
+                            || !state.exchange_ready
+                            || state.input_ended
+                            || state.input_offset == state.speaker_start_offset
+                        {
+                            return Err(Error::Protocol);
+                        }
+                        validate_speaker(&self.spec, state.inputs.len(), &input)?;
+                        state.speaker_start_offset = state.input_offset;
+                        state.inputs.push(input);
+                    }
                     Input::Control(Command::ExchangeEnd { exchange_id, .. }) => {
                         if exchange_id != state.exchange
                             || !state.exchange_ready
                             || state.input_ended
-                            || state.input_offset == 0
+                            || state.input_offset == state.speaker_start_offset
+                            || state.inputs.len() != self.spec.participants.len()
                         {
                             return Err(Error::Protocol);
                         }
-                        let actions = self.hooks.multiparty_event(false, V2SessionEvent::ExchangeEnd {
+                        let actions = self.hooks.multiparty_event(false, V3SessionEvent::ExchangeEnd {
                             exchange_id: state.exchange,
                             inputs: state.inputs.clone(),
                         })?;
@@ -471,9 +505,11 @@ impl Session {
                         {
                             return Err(Error::Protocol);
                         }
+                        let speaker_start = (state.input_offset == state.speaker_start_offset)
+                            .then_some((state.exchange, state.inputs.len() as u64));
                         state.input_sequence += 1;
                         state.input_offset += (audio.pcm.len() / 2) as u64;
-                        publish_tx.send(Publish::Audio(audio.pcm)).await.map_err(|_| Error::Transport)?;
+                        publish_tx.send(Publish::Audio { pcm: audio.pcm, speaker_start }).await.map_err(|_| Error::Transport)?;
                     }
                 },
                 event = self.events.recv() => match event.ok_or(Error::Transport)? {
@@ -581,7 +617,7 @@ impl Session {
                             exchange_id: state.exchange,
                             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
                         }).await?;
-                        let actions = self.hooks.multiparty_event(false, V2SessionEvent::PlaybackComplete {
+                        let actions = self.hooks.multiparty_event(false, V3SessionEvent::PlaybackComplete {
                             exchange_id: state.exchange,
                             inputs: state.inputs.clone(),
                         })?;
@@ -631,15 +667,16 @@ impl Session {
     }
 }
 
-fn validate_manifest(spec: &MultipartySessionSpec, inputs: &[ExchangeInput]) -> Result<()> {
-    let participants: HashMap<_, _> = spec
-        .participants
-        .iter()
-        .map(|participant| (participant.id.as_str(), participant.voice))
-        .collect();
-    if inputs
-        .iter()
-        .any(|input| participants.get(input.speaker_id.as_str()).copied() != Some(input.voice))
+fn validate_speaker(
+    spec: &MultipartySessionSpec,
+    index: usize,
+    input: &ExchangeInput,
+) -> Result<()> {
+    let participant = spec.participants.get(index).ok_or(Error::Protocol)?;
+    if input.utterance_id != index as u64 + 1
+        || input.speaker_id != participant.id
+        || input.display_name != participant.display_name
+        || input.voice != participant.voice
     {
         return Err(Error::Protocol);
     }
@@ -689,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_must_match_server_supplied_participant_voice() {
+    fn speaker_announcements_must_match_session_order_and_voice() {
         let spec = MultipartySessionSpec {
             session_id: 1,
             conversation_id: 1,
@@ -700,13 +737,18 @@ mod tests {
             }],
             max_exchanges: 1,
         };
-        let input = ExchangeInput {
+        let mut input = ExchangeInput {
             utterance_id: 1,
             speaker_id: "alice".into(),
             display_name: "Alice".into(),
             voice: super::super::multiparty_protocol::GeminiVoice::Charon,
             text: "hello".into(),
         };
-        assert!(validate_manifest(&spec, &[input]).is_err());
+        assert!(validate_speaker(&spec, 0, &input).is_err());
+        input.voice = super::super::multiparty_protocol::GeminiVoice::Aoede;
+        assert!(validate_speaker(&spec, 0, &input).is_ok());
+        assert!(validate_speaker(&spec, 1, &input).is_err());
+        input.utterance_id = 2;
+        assert!(validate_speaker(&spec, 0, &input).is_err());
     }
 }
