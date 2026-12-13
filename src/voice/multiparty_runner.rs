@@ -45,13 +45,13 @@ pub async fn run_multiparty(
     };
     let request = match request {
         MultiPartyEvaluationRequest::Standard(data) => serde_json::to_string(&RequestEnvelope {
-            version: ProtocolVersion::V2,
+            version: ProtocolVersion::V3,
             kind: RequestKind::MultipartyVoiceRequest,
             data,
             target,
         }),
         MultiPartyEvaluationRequest::Rerun(data) => serde_json::to_string(&RequestEnvelope {
-            version: ProtocolVersion::V2,
+            version: ProtocolVersion::V3,
             kind: RequestKind::MultipartyVoiceRerunRequest,
             data,
             target,
@@ -65,6 +65,7 @@ pub async fn run_multiparty(
         .map_err(|_| Error::Transport)?;
 
     let (output, mut outgoing) = mpsc::channel::<Output>(QUEUE_FRAMES);
+    let mut voice_ready = false;
     let mut sessions = HashMap::<i32, SessionHandle>::new();
     let mut finished_sessions = HashSet::<i32>::new();
     let mut overflowed_sessions = HashSet::<i32>::new();
@@ -120,7 +121,8 @@ pub async fn run_multiparty(
                                 ServerMessage::Endpoint(event) => {
                                     event.validate()?;
                                     match event {
-                                        EndpointEvent::VoiceReady { version: ProtocolVersion::V2 } => {
+                                        EndpointEvent::VoiceReady { version: ProtocolVersion::V3 } if !voice_ready => {
+                                            voice_ready = true;
                                             forward_progress(progress.as_ref(), MultiPartyProgressIndicatorMessage::VoiceReady).await;
                                             continue;
                                         }
@@ -146,6 +148,7 @@ pub async fn run_multiparty(
                         Message::Frame(_) => return Err(Error::Protocol),
                     };
 
+                    if !voice_ready { return Err(Error::Protocol); }
                     let id = match &input {
                         Input::Audio(audio) => audio.header.session_id,
                         Input::Control(command) => command.session_id(),
@@ -160,7 +163,7 @@ pub async fn run_multiparty(
                                 }
                             }
                             Input::Control(Command::SessionOpen { .. }) => return Err(Error::Protocol),
-                            Input::Control(Command::ExchangeStart { .. } | Command::ExchangeEnd { .. })
+                            Input::Control(Command::ExchangeStart { .. } | Command::ExchangeInput { .. } | Command::ExchangeEnd { .. })
                             | Input::Audio(_) => {}
                         }
                         continue;
@@ -181,7 +184,7 @@ pub async fn run_multiparty(
                             participants,
                             max_exchanges,
                         };
-                        let (input_tx, input_rx) = mpsc::channel(QUEUE_FRAMES + 2);
+                        let (input_tx, input_rx) = mpsc::channel(QUEUE_FRAMES + 5);
                         let (stop_tx, stop_rx) = watch::channel(false);
                         sessions.insert(id, SessionHandle { input: input_tx, stop: stop_tx, conversation_id });
                         let provider = provider.clone();
@@ -338,6 +341,10 @@ mod tests {
             spec: MultipartySessionSpec,
         ) -> Result<Box<dyn MultipartyVoiceSession>> {
             assert_eq!(spec.participants.len(), 2);
+            assert_ne!(
+                spec.session_id, 99,
+                "media opened before protocol negotiation"
+            );
             if spec.session_id == 9 {
                 return Err(Error::Authentication);
             }
@@ -366,6 +373,8 @@ mod tests {
                 .await
                 .map_err(|_| Error::Transport)?;
             let mut exchange = 0;
+            let mut frames = 0;
+            let mut announced_second_speaker = false;
             loop {
                 tokio::select! {
                     biased;
@@ -373,16 +382,28 @@ mod tests {
                         return Ok(());
                     }
                     message = input.recv() => match message.ok_or(Error::Transport)? {
-                        Input::Control(Command::ExchangeStart { exchange_id, inputs, .. }) => {
-                            assert_eq!(inputs[0].speaker_id, "alice");
+                        Input::Control(Command::ExchangeStart { exchange_id, input, .. }) => {
+                            assert_eq!(input.speaker_id, "alice");
                             exchange = exchange_id;
                             output.send(Output::Event(SessionEvent::ExchangeReady { session_id: self.id, exchange_id: exchange })).await.map_err(|_| Error::Transport)?;
                         }
+                        Input::Control(Command::ExchangeInput { exchange_id, input, .. }) => {
+                            assert_eq!(exchange_id, exchange);
+                            assert_eq!(input.speaker_id, "bob");
+                            assert_eq!(input.utterance_id, 2);
+                            assert_eq!(frames, 1);
+                            announced_second_speaker = true;
+                        }
                         Input::Audio(audio) => {
                             assert_eq!(audio.header.exchange_id, exchange);
+                            assert_eq!(audio.header.sequence, frames);
+                            assert_eq!(audio.header.sample_offset, frames * 2);
+                            assert_eq!(announced_second_speaker, frames == 1);
+                            frames += 1;
                             output.send(Output::Event(SessionEvent::AudioConsumed { session_id: self.id, exchange_id: exchange })).await.map_err(|_| Error::Transport)?;
                         }
                         Input::Control(Command::ExchangeEnd { exchange_id, .. }) => {
+                            assert_eq!(frames, 2);
                             output.send(Output::Event(SessionEvent::PlaybackComplete { session_id: self.id, exchange_id, elapsed_ms: 1.0 })).await.map_err(|_| Error::Transport)?;
                             output.send(Output::Event(SessionEvent::ResponseStart { session_id: self.id, exchange_id, elapsed_ms: 2.0 })).await.map_err(|_| Error::Transport)?;
                             let audio = Audio {
@@ -422,20 +443,34 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
     async fn multiplexes_sessions_and_preserves_voice_result_metadata() {
+        verify_exchange_framing(false).await;
+    }
+
+    #[tokio::test]
+    async fn v3_rerun_uses_the_same_exchange_framing_as_evaluation() {
+        verify_exchange_framing(true).await;
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn verify_exchange_framing(rerun: bool) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
             let request = receive_json(&mut socket).await;
-            assert_eq!(request["version"], "2");
-            assert_eq!(request["type"], "multiparty_voice_request");
+            assert_eq!(request["version"], "3");
+            let kind = if rerun {
+                "multiparty_voice_rerun_request"
+            } else {
+                "multiparty_voice_request"
+            };
+            assert_eq!(request["type"], kind);
             assert_eq!(request["target"]["transport"], "livekit");
             socket
                 .send(Message::Text(
-                    json!({"type":"voice_ready","version":"2"})
+                    json!({"type":"voice_ready","version":"3"})
                         .to_string()
                         .into(),
                 ))
@@ -460,7 +495,7 @@ mod tests {
             for id in [1, 2] {
                 socket.send(Message::Text(json!({
                     "type":"exchange_start","session_id":id,"exchange_id":1,"timeout_ms":1000,
-                    "inputs":[{"utterance_id":1,"speaker_id":"alice","display_name":"Alice","voice":"Aoede","text":"hello"}]
+                    "input":{"utterance_id":1,"speaker_id":"alice","display_name":"Alice","voice":"Aoede","text":"hello"}
                 }).to_string().into())).await.unwrap();
             }
             for _ in 0..2 {
@@ -473,6 +508,28 @@ mod tests {
                         exchange_id: 1,
                         sequence: 0,
                         sample_offset: 0,
+                    },
+                    pcm: vec![1, 0, 1, 0],
+                };
+                socket
+                    .send(Message::Binary(audio.encode().unwrap().into()))
+                    .await
+                    .unwrap();
+            }
+            for _ in 0..2 {
+                assert_eq!(receive_json(&mut socket).await["type"], "audio_consumed");
+            }
+            for id in [1, 2] {
+                socket.send(Message::Text(json!({
+                    "type":"exchange_input","session_id":id,"exchange_id":1,
+                    "input":{"utterance_id":2,"speaker_id":"bob","display_name":"Bob","voice":"Charon","text":"second"}
+                }).to_string().into())).await.unwrap();
+                let audio = Audio {
+                    header: AudioHeader {
+                        session_id: id,
+                        exchange_id: 1,
+                        sequence: 1,
+                        sample_offset: 2,
                     },
                     pcm: vec![1, 0, 1, 0],
                 };
@@ -555,13 +612,25 @@ mod tests {
                 transport: VoiceTransport::Livekit,
             },
         };
-        let request = MultiPartyEvaluationRequest::Standard(
-            crate::protocol_types::multi_party::MultiPartyRequest {
-                test_case_groups: vec!["pack".into()],
-                threshold: 0.5,
-                max_turns: 2,
-            },
-        );
+        let request = if rerun {
+            MultiPartyEvaluationRequest::Rerun(
+                crate::protocol_types::multi_party::MultiPartyRerunRequest {
+                    selector: crate::protocol_types::common::RerunSelector::EvaluationId {
+                        evaluation_id: 21,
+                    },
+                    threshold: 0.5,
+                    max_turns: 3,
+                },
+            )
+        } else {
+            MultiPartyEvaluationRequest::Standard(
+                crate::protocol_types::multi_party::MultiPartyRequest {
+                    test_case_groups: vec!["pack".into()],
+                    threshold: 0.5,
+                    max_turns: 3,
+                },
+            )
+        };
         let result = tokio::time::timeout(
             Duration::from_secs(5),
             run_multiparty(websocket, target, request, None),
@@ -596,16 +665,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_session_reports_error_before_closed_and_accepts_close() {
+    async fn v3_rerun_reports_session_failure_before_closed_and_accepts_close() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            receive_json(&mut socket).await;
+            let request = receive_json(&mut socket).await;
+            assert_eq!(request["version"], "3");
+            assert_eq!(request["type"], "multiparty_voice_rerun_request");
+            assert_eq!(request["data"]["evaluation_id"], 21);
             socket
                 .send(Message::Text(
-                    json!({"type":"voice_ready","version":"2"})
+                    json!({"type":"voice_ready","version":"3"})
                         .to_string()
                         .into(),
                 ))
@@ -653,9 +725,11 @@ mod tests {
                 transport: VoiceTransport::Livekit,
             },
         };
-        let request = MultiPartyEvaluationRequest::Standard(
-            crate::protocol_types::multi_party::MultiPartyRequest {
-                test_case_groups: vec!["pack".into()],
+        let request = MultiPartyEvaluationRequest::Rerun(
+            crate::protocol_types::multi_party::MultiPartyRerunRequest {
+                selector: crate::protocol_types::common::RerunSelector::EvaluationId {
+                    evaluation_id: 21,
+                },
                 threshold: 0.5,
                 max_turns: 2,
             },
@@ -665,5 +739,49 @@ mod tests {
             .unwrap();
         assert_eq!(result.result.total_errors, 1);
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_old_version_and_media_before_ready() {
+        for ready in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                receive_json(&mut socket).await;
+                let event = if ready {
+                    json!({"type":"voice_ready","version":"2"})
+                } else {
+                    session_open(99)
+                };
+                socket
+                    .send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+            });
+            let (websocket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            let target = PreparedTarget {
+                provider: Arc::new(FakeProvider),
+                metadata: TargetMetadata {
+                    label: "fake target".into(),
+                    transport: VoiceTransport::Livekit,
+                },
+            };
+            let request = MultiPartyEvaluationRequest::Standard(
+                crate::protocol_types::multi_party::MultiPartyRequest {
+                    test_case_groups: vec!["pack".into()],
+                    threshold: 0.5,
+                    max_turns: 3,
+                },
+            );
+            assert!(matches!(
+                run_multiparty(websocket, target, request, None).await,
+                Err(Error::Protocol)
+            ));
+            server.await.unwrap();
+        }
     }
 }

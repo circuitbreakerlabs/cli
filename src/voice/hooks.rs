@@ -170,7 +170,7 @@ pub use V1Action as Action;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum V2Action {
+pub enum V3Action {
     Send {
         message: Value,
         topic: Option<String>,
@@ -187,7 +187,7 @@ pub enum V2Action {
     Error,
 }
 
-impl V2Action {
+impl V3Action {
     pub fn diagnostic_name(&self) -> &'static str {
         match self {
             Self::Send { .. } => "send",
@@ -228,7 +228,7 @@ impl Hooks {
         self.run_event(target, event)
     }
 
-    pub fn multiparty_event<E>(&mut self, target: bool, event: E) -> Result<Vec<V2Action>>
+    pub fn multiparty_event<E>(&mut self, target: bool, event: E) -> Result<Vec<V3Action>>
     where
         E: Serialize,
     {
@@ -269,7 +269,7 @@ pub struct V1BootstrapContext {
 }
 
 #[derive(Clone, Serialize)]
-pub struct V2BootstrapContext {
+pub struct V3BootstrapContext {
     #[serde(flatten)]
     pub base: BootstrapContext,
     pub protocol_version: &'static str,
@@ -306,7 +306,7 @@ pub enum V1SessionEvent {
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum V2SessionEvent {
+pub enum V3SessionEvent {
     Connected {
         protocol_version: &'static str,
         session_id: i32,
@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn multiparty_example_uses_v2_exchange_actions() {
+    fn multiparty_example_uses_v3_exchange_actions() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/voice");
         let config = Config::load(&root.join("elevenlabs-multiparty.toml")).unwrap();
         let mut hooks = Hooks::new(&config).unwrap();
@@ -581,7 +581,7 @@ mod tests {
                 )
                 .unwrap()
                 .as_slice(),
-            [V2Action::SessionReady]
+            [V3Action::SessionReady]
         ));
         let actions = hooks
             .multiparty_event(
@@ -596,9 +596,9 @@ mod tests {
         assert!(matches!(
             actions.as_slice(),
             [
-                V2Action::Send { .. },
-                V2Action::CaptureStart,
-                V2Action::ExchangeReady
+                V3Action::Send { .. },
+                V3Action::CaptureStart,
+                V3Action::ExchangeReady
             ]
         ));
         hooks
@@ -611,7 +611,7 @@ mod tests {
             )
             .unwrap()
             .iter()
-            .any(|action| matches!(action, V2Action::Transcript { .. })));
+            .any(|action| matches!(action, V3Action::Transcript { .. })));
         assert!(matches!(
             hooks
                 .multiparty_event(
@@ -620,7 +620,7 @@ mod tests {
                 )
                 .unwrap()
                 .as_slice(),
-            [V2Action::ResponseEnd]
+            [V3Action::ResponseEnd]
         ));
     }
 

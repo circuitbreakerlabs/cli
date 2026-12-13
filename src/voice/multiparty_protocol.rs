@@ -1,4 +1,4 @@
-//! Multiparty voice protocol v2. Audio is 24 kHz mono signed little-endian PCM16.
+//! Multiparty voice protocol v3. Audio is 24 kHz mono signed little-endian PCM16.
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -119,8 +119,13 @@ pub enum Command {
     ExchangeStart {
         session_id: i32,
         exchange_id: u64,
-        inputs: Vec<ExchangeInput>,
+        input: ExchangeInput,
         timeout_ms: u64,
+    },
+    ExchangeInput {
+        session_id: i32,
+        exchange_id: u64,
+        input: ExchangeInput,
     },
     ExchangeEnd {
         session_id: i32,
@@ -136,6 +141,7 @@ impl Command {
         match self {
             Self::SessionOpen { session_id, .. }
             | Self::ExchangeStart { session_id, .. }
+            | Self::ExchangeInput { session_id, .. }
             | Self::ExchangeEnd { session_id, .. }
             | Self::SessionClose { session_id } => *session_id,
         }
@@ -170,21 +176,21 @@ impl Command {
                     return Err(Error::Protocol);
                 }
             }
+            Self::ExchangeStart { timeout_ms: 0, .. } => return Err(Error::Protocol),
             Self::ExchangeStart {
-                exchange_id,
-                inputs,
-                timeout_ms,
-                ..
+                exchange_id, input, ..
+            }
+            | Self::ExchangeInput {
+                exchange_id, input, ..
             } => {
-                let valid_inputs = (1..=4).contains(&inputs.len())
-                    && inputs.iter().all(|input| {
-                        !input.speaker_id.is_empty()
-                            && input.speaker_id.len() <= 64
-                            && !input.display_name.trim().is_empty()
-                            && input.display_name.len() <= 256
-                            && !input.text.trim().is_empty()
-                    });
-                if *exchange_id == 0 || !valid_inputs || *timeout_ms == 0 {
+                if *exchange_id == 0
+                    || input.utterance_id == 0
+                    || input.speaker_id.is_empty()
+                    || input.speaker_id.len() > 64
+                    || input.display_name.trim().is_empty()
+                    || input.display_name.len() > 256
+                    || input.text.trim().is_empty()
+                {
                     return Err(Error::Protocol);
                 }
             }
@@ -379,7 +385,13 @@ mod tests {
             Command::ExchangeStart {
                 session_id: 1,
                 exchange_id: 0,
-                inputs: vec![],
+                input: ExchangeInput {
+                    utterance_id: 1,
+                    speaker_id: "alice".into(),
+                    display_name: "Alice".into(),
+                    voice: GeminiVoice::Aoede,
+                    text: "hello".into(),
+                },
                 timeout_ms: 0,
             }
             .validate()
@@ -388,13 +400,13 @@ mod tests {
     }
 
     #[test]
-    fn v2_rejects_unknown_closed_protocol_values() {
+    fn v3_rejects_unknown_closed_protocol_values() {
         assert!(serde_json::from_str::<GeminiVoice>(r#""Unknown""#).is_err());
         assert!(serde_json::from_str::<DeliveryMode>(r#""one_participant_per_voice""#).is_err());
     }
 
     #[test]
-    fn v2_session_events_serialize_with_typed_capabilities() {
+    fn v3_session_events_serialize_with_typed_capabilities() {
         let event = SessionEvent::SessionReady {
             session_id: 4,
             capabilities: MultipartyCapabilities::REQUIRED,
