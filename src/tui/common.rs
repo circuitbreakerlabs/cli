@@ -104,7 +104,7 @@ impl StartupWait {
         (self == Self::Waiting).then(|| {
             let spinner = DOTS_SPINNER_FRAMES[spinner_frame % DOTS_SPINNER_FRAMES.len()];
             Line::from(vec![
-                Span::styled(spinner.to_string(), Style::default().fg(Color::Blue)),
+                Span::styled(spinner.to_string(), Style::default().fg(Color::LightGreen)),
                 Span::raw(" Waiting for compute allocation"),
             ])
         })
@@ -179,7 +179,77 @@ impl Drop for ComputeProviderStartupView {
 
 #[cfg(test)]
 mod compute_provider_wait_tests {
-    use super::{ComputeProviderPhase, ComputeProviderStatus, StartupWait};
+    use super::{
+        ComputeProviderPhase, ComputeProviderStatus, ConversationStatus, StartupWait, WaitingFor,
+        get_status_indicator_spans,
+    };
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
+    use ratatui::widgets::Paragraph;
+
+    #[test]
+    fn startup_spinner_renders_bright_green_through_a_full_cycle() {
+        let mut wait = StartupWait::default();
+        wait.update(ComputeProviderStatus {
+            phase: ComputeProviderPhase::Waiting,
+        });
+        let mut terminal = Terminal::new(TestBackend::new(40, 1)).unwrap();
+        let frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏', '⠋'];
+
+        for (frame, expected) in frames.into_iter().enumerate() {
+            terminal
+                .draw(|f| {
+                    f.render_widget(Paragraph::new(wait.line(frame).unwrap()), f.area());
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(0, 0)].symbol(), expected.to_string());
+            assert_eq!(buffer[(0, 0)].fg, Color::LightGreen);
+
+            let label = " Waiting for compute allocation";
+            for (x, ch) in (1_u16..).zip(label.chars()) {
+                assert_eq!(buffer[(x, 0)].symbol(), ch.to_string());
+                assert_eq!(buffer[(x, 0)].fg, Color::Reset);
+            }
+        }
+    }
+
+    #[test]
+    fn conversation_indicators_keep_their_existing_colors() {
+        for (status, expected) in [
+            (ConversationStatus::Queued, Color::DarkGray),
+            (
+                ConversationStatus::Waiting(WaitingFor::Provider),
+                Color::Magenta,
+            ),
+            (ConversationStatus::Waiting(WaitingFor::API), Color::Blue),
+            (ConversationStatus::Passed, Color::Green),
+            (ConversationStatus::Failed, Color::Red),
+            (ConversationStatus::Warning, Color::Yellow),
+        ] {
+            let spans = get_status_indicator_spans(&status, 1, 0);
+            assert_eq!(spans[1].style.fg, Some(expected));
+        }
+    }
+
+    #[test]
+    fn startup_spinner_is_hidden_before_waiting_and_after_allocation_ends() {
+        let mut wait = StartupWait::default();
+        assert!(wait.line(0).is_none());
+        wait.update(ComputeProviderStatus {
+            phase: ComputeProviderPhase::Waiting,
+        });
+        assert!(wait.line(0).is_some());
+        wait.update(ComputeProviderStatus {
+            phase: ComputeProviderPhase::Ended,
+        });
+        assert!(wait.line(0).is_none());
+        wait.update(ComputeProviderStatus {
+            phase: ComputeProviderPhase::Waiting,
+        });
+        assert!(wait.line(0).is_none());
+    }
 
     #[test]
     fn startup_wait_animates_and_cannot_reopen_after_startup() {
