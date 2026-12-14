@@ -104,7 +104,7 @@ impl StartupWait {
         (self == Self::Waiting).then(|| {
             let spinner = DOTS_SPINNER_FRAMES[spinner_frame % DOTS_SPINNER_FRAMES.len()];
             Line::from(vec![
-                Span::styled(spinner.to_string(), Style::default().fg(Color::Blue)),
+                Span::styled(spinner.to_string(), Style::default().fg(Color::LightGreen)),
                 Span::raw(" Waiting for compute allocation"),
             ])
         })
